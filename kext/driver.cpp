@@ -82,6 +82,7 @@ static void tellParts() {
 
 static void keep(void *, wait_result_t) {
 	size_t written {0};
+	IOSleep(12000);   // not before macOS is far enough up; what is said earlier waits in memory
 	for (int round = 0; round < 6000; round++) {   // ten minutes
 		IOSleep(100);
 		if (round % 20 == 0) tellParts();
