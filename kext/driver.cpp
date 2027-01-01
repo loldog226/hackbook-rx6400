@@ -567,6 +567,10 @@ static void graphics(Changes &changes) {
 	// Work for a copy engine goes to one of the two in turn; here always to the first. (and esi, ebx; inc esi)
 	static const uint8_t inTurn[] {0x21, 0xde, 0xff, 0xc6}, first[] {0x31, 0xf6, 0xff, 0xc6};
 	changes.code("__ZN28AMDRadeonX6000_AMDRTHardware12getHWChannelE18_eAMD_CHANNEL_TYPE11SS_PRIORITYj", 0x70, inTurn, first);
+	// Diagnostic: after a failed start Apple's driver logs into an event log that `stop` has already removed, and panics.
+	// Leave out that log entry and return the result. (mov r15, [rbx+0x1ea0] becomes mov eax, r13d; jmp to the end)
+	static const uint8_t logEnd[] {0x4c, 0x8b, 0xbb, 0xa0, 0x1e, 0x00, 0x00}, skip[] {0x44, 0x89, 0xe8, 0xeb, 0x78, 0x90, 0x90};
+	changes.code("__ZN37AMDRadeonX6000_AMDGraphicsAccelerator5startEP9IOService", 0x700, logEnd, skip);
 }
 
 static void display(Changes &changes, uint8_t *start, size_t size) {
