@@ -912,6 +912,52 @@ static IOReturn traceChange(void *me) {
 	return result;
 }
 
+// How macOS builds the list of resolutions: it reads the monitor's data, then asks the driver about each timing.
+static IOReturn (*orgTimings)(void *, OSArray *);
+static IOReturn traceTimings(void *me, OSArray *timings) {
+	auto count = timings ? timings->getCount() : 0;
+	auto result = orgTimings(me, timings);
+	static int said {0};
+	if (said++ < 12) LOG("screen %p given %u timings, result %x", me, count, result);
+	return result;
+}
+static IOReturn (*orgValidate)(void *, void *, uint64_t);
+static IOReturn traceValidate(void *me, void *description, uint64_t size) {
+	uint32_t width = 0, height = 0, clock = 0;
+	if (description && size >= sizeof(IODetailedTimingInformationV2)) {
+		auto timing = static_cast<IODetailedTimingInformationV2 *>(description);
+		width = timing->horizontalActive;
+		height = timing->verticalActive;
+		clock = static_cast<uint32_t>(timing->pixelClock / 1000);
+	}
+	auto result = orgValidate(me, description, size);
+	static int said {0};
+	if (said++ < 60) LOG("screen %p timing %u x %u at %u kHz (%llu bytes): result %x", me, width, height, clock, size, result);
+	return result;
+}
+static IOReturn (*orgMode)(void *, int, int);
+static IOReturn traceMode(void *me, int mode, int depth) {
+	LOG("screen %p set to mode %x depth %d", me, mode, depth);
+	if (lilu_get_interrupts_enabled()) IOSleep(300);
+	auto result = orgMode(me, mode, depth);
+	LOG("screen %p set mode result %x", me, result);
+	return result;
+}
+static IOReturn (*orgDDC)(void *, int, uint32_t, uint32_t, uint32_t, uint8_t *, uint64_t *);
+static IOReturn traceDDC(void *me, int connect, uint32_t block, uint32_t type, uint32_t options, uint8_t *data, uint64_t *length) {
+	auto result = orgDDC(me, connect, block, type, options, data, length);
+	static int said {0};
+	if (said++ < 12) LOG("screen %p monitor data block %u: result %x", me, block, result);
+	return result;
+}
+static IOReturn (*orgAsk)(void *, int, uint32_t, uintptr_t *);
+static IOReturn traceAsk(void *me, int connect, uint32_t attribute, uintptr_t *value) {
+	auto result = orgAsk(me, connect, attribute, value);
+	static int said {0};
+	if (attribute == 'cchk' && said++ < 16) LOG("screen %p asked if connected: %lu, result %x", me, value ? *value : 0, result);
+	return result;
+}
+
 static void traceDisplay(KernelPatcher &patcher, size_t index, mach_vm_address_t start, size_t size) {
 #define STEP(n, symbol) {symbol, step<n>, orgStep[n]}
 	KernelPatcher::RouteRequest requests[Steps] {
@@ -951,6 +997,11 @@ static void traceDisplay(KernelPatcher &patcher, size_t index, mach_vm_address_t
 		{"__ZN34AMDRadeonX6000_AmdRadeonController19detectDisplayOnLinkEh", traceOnLink, orgOnLink},
 		{"__ZNK30AMDRadeonX6000_AmdAgdcServices16notifyLinkChangeE18AmdLinkChangeEventh", traceNotify, orgNotify},
 		{"__ZN35AMDRadeonX6000_AmdRadeonFramebuffer16connectionChangeEv", traceChange, orgChange},
+		{"__ZN35AMDRadeonX6000_AmdRadeonFramebuffer18setDetailedTimingsEP7OSArray", traceTimings, orgTimings},
+		{"__ZN35AMDRadeonX6000_AmdRadeonFramebuffer22validateDetailedTimingEPvy", traceValidate, orgValidate},
+		{"__ZN35AMDRadeonX6000_AmdRadeonFramebuffer14setDisplayModeEii", traceMode, orgMode},
+		{"__ZN35AMDRadeonX6000_AmdRadeonFramebuffer11getDDCBlockEijjjPhPy", traceDDC, orgDDC},
+		{"__ZN35AMDRadeonX6000_AmdRadeonFramebuffer25getAttributeForConnectionEijPm", traceAsk, orgAsk},
 	};
 	for (size_t i = 0; i < arrsize(screen); i++) {
 		if (patcher.routeMultiple(index, &screen[i], 1, start, size)) continue;
