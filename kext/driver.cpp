@@ -582,12 +582,6 @@ static void display(Changes &changes, uint8_t *start, size_t size) {
 	changes.code("__ZNK32AMDRadeonX6000_AmdAsicInfoNavi2327getEnumeratedRevisionNumberEv", 0xb, navi23, mine);
 	if (!chip.small) return;
 
-	// Apple's `setupBootWatermarks` ends with one write for each of six pipes (registers 0x3aeb, 0x3bc7, then every 0xdc).
-	// This chip has two. After the second write, jump to the end. (mov rdi, [rbx+0x78f0] becomes jmp +0x5e)
-	static const uint8_t third[] {0x48, 0x8b, 0xbb, 0xf0, 0x78, 0x00, 0x00, 0x48, 0x8b, 0x07, 0xbe, 0xa3, 0x3c, 0x00, 0x00};
-	static const uint8_t leavePipes[] {0xeb, 0x5e, 0x90, 0x90, 0x90, 0x90, 0x90, 0x48, 0x8b, 0x07, 0xbe, 0xa3, 0x3c, 0x00, 0x00};
-	changes.code("__ZN39AMDRadeonX6000_AmdRadeonControllerNavi219setupBootWatermarksEv", 0x36a, third, leavePipes);
-
 	// The display part of Navi 24 (3.0.3) is the one of Navi 23 (3.0.2) with two of everything in place of five.
 	// First, the places that ask "is it 0x3c to 0x45?" also take 0x46.
 	const char *why = "the display code is different";
@@ -595,10 +589,15 @@ static void display(Changes &changes, uint8_t *start, size_t size) {
 	static const int16_t clocks[] {0x83, 0xc1, 0xc4, 0x83, 0xf9, 0x0a, 0x0f, 0x83, -1, -1, -1, -1, 0x41, 0x8b, 0x85, 0xa8, 0x02, 0x00, 0x00};
 	static const int16_t controller[] {0x83, 0xc0, 0xc4, 0x31, 0xc9, 0x83, 0xf8, 0x0a, 0x83, 0xd1, 0x03};
 	static const int16_t memory[] {0x83, 0xc0, 0xd8, 0x83, 0xf8, 0x1d, 0x77, 0x08};
+	// `memory` is the end of the clock manager. Its start has the same question, "is it 0x28 to 0x45?". Without this, 0x46 gets
+	// a clock manager with no table of clocks, and the driver panics in `AmdDalHelper::powerUp`. Linux builds it like Navi 21.
+	static const int16_t manager[] {0x41, 0x83, 0xc5, 0xd8, 0x4c, 0x89, 0xf7, 0x48, 0x89, 0xc6, 0x4c, 0x89, 0xfa, 0x4c, 0x89, 0xe1,
+		0x41, 0x83, 0xfd, 0x1d, 0x0f, 0x87};
 	if (auto at = changes.only(version, start, size, why)) changes.put<uint8_t>(at + 5, 0x14);
 	if (auto at = changes.only(clocks, start, size, why)) changes.put<uint8_t>(at + 5, 0x14);
 	if (auto at = changes.only(controller, start, size, why)) changes.put<uint8_t>(at + 7, 0x14);
 	if (auto at = changes.only(memory, start, size, why)) changes.put<uint8_t>(at + 5, 0x27);
+	if (auto at = changes.only(manager, start, size, why)) changes.put<uint8_t>(at + 19, 0x27);
 
 	// Then the numbers: how many screens, pipes, encoders and so on this chip has.
 	static const int16_t pool[] {0x48, 0x8d, 0x0d, -1, -1, -1, -1, 0x49, 0x89, 0x8d, 0x68, 0x04, 0x00, 0x00,   // the list of numbers
