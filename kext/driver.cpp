@@ -18,6 +18,7 @@
 #include <pexpert/pexpert.h>
 #include <IOKit/IODeviceMemory.h>
 #include <IOKit/graphics/IOGraphicsTypes.h>
+#include <IOKit/IOWorkLoop.h>
 #include "firmware.hpp"
 #include "start_values.hpp"
 
@@ -52,6 +53,11 @@ static bool writeSaid(size_t size) {
 	vnode_t file {NULLVP};
 	auto error = vnode_open("/private/var/log/HackbookRadeon.txt", O_TRUNC | O_CREAT | FWRITE | O_NOFOLLOW, 0644, VNODE_LOOKUP_NOFOLLOW, &file, context);
 	if (!error) {
+		// Opening like this does not empty the file, and an earlier start may have left a longer one.
+		struct vnode_attr empty;
+		VATTR_INIT(&empty);
+		VATTR_SET(&empty, va_data_size, 0);
+		vnode_setattr(file, &empty, context);
 		error = FileIO::writeFileData(said, 0, size, file, context);
 		if (!error) error = VNOP_FSYNC(file, MNT_WAIT, context);
 		vnode_close(file, FWASWRITTEN, context);
@@ -847,9 +853,43 @@ static uint32_t traceHpd(void *me) {
 	if (said++ < 12) LOG("connector %x: plug pin %u", *reinterpret_cast<uint32_t *>(static_cast<uint8_t *>(me) + 0x18), result & 0xff);
 	return result;
 }
+// Apple's driver looks at its connectors while it starts, but only a plug or unplug afterwards makes it say that a monitor
+// is there. With `-radeonconnect` the driver's own routine for a new plug is run once for the monitor that was there from
+// the start, some time after macOS is up.
+static void *interrupts;        // Apple's interrupt manager
+static IOWorkLoop *workLoop;    // the one its interrupts are handled on
+static void *presentLink;       // the connector that had a monitor at the start
+static bool monitorGiven;       // a screen already has one
+static bool (*handlePlug)(void *, uint32_t, int);
+static uint32_t (*plugSource)(void *);
+static uint64_t (*orgInterrupts)(void *, IOWorkLoop *);
+static uint64_t traceInterrupts(void *me, IOWorkLoop *loop) {
+	interrupts = me;
+	workLoop = loop;
+	return orgInterrupts(me, loop);
+}
+static IOReturn replayPlug(OSObject *, void *, void *, void *, void *) {
+	auto source = plugSource(presentLink);
+	LOG("running the plug routine for pin %u", source);
+	auto done = handlePlug(interrupts, source, 1);
+	LOG("plug routine done: %d", done);
+	return kIOReturnSuccess;
+}
+static void replayLater(void *, wait_result_t) {
+	IOSleep(45000);
+	if (!monitorGiven && interrupts && workLoop) workLoop->runAction(replayPlug, workLoop);
+	thread_terminate(current_thread());
+}
+static void noteMonitor(void *link) {
+	if (presentLink || !handlePlug || !plugSource || !checkKernelArgument("-radeonconnect")) return;
+	presentLink = link;
+	thread_t thread;
+	if (kernel_thread_start(replayLater, nullptr, &thread) == KERN_SUCCESS) thread_deallocate(thread);
+}
 static IOReturn (*orgDetect)(void *, int, void *);
 static IOReturn traceDetect(void *me, int reason, void *status) {
 	auto result = orgDetect(me, reason, status);
+	if (reason == 0 && result == 0 && static_cast<uint8_t *>(me)[0x54]) noteMonitor(me);
 	static int said {0};
 	if (said++ < 16) {
 		auto link = static_cast<uint8_t *>(me);
@@ -886,11 +926,15 @@ static uint32_t traceNotify(void *me, int event, uint8_t link) {
 		auto given = assignMonitor(me, &monitor, sizeof(monitor));
 		auto lit = setOnline(me, &online, sizeof(online));
 		LOG("gave link %u to screen 0: result %x, online result %x", link, given, lit);
-		if (!given) first = link;
+		if (!given) {
+			first = link;
+			monitorGiven = true;
+		}
 	} else if (event == 1 && first == link) {
 		ScreenMonitor monitor {0, 0, 0};
 		LOG("took link %u from screen 0: result %x", link, assignMonitor(me, &monitor, sizeof(monitor)));
 		first = -1;
+		monitorGiven = false;
 	}
 	return result;
 }
@@ -998,7 +1042,16 @@ static void traceDisplay(KernelPatcher &patcher, size_t index, mach_vm_address_t
 		patcher.clearError();
 		LOG("the calls to give a screen its monitor were not found");
 	}
+	handlePlug = reinterpret_cast<bool (*)(void *, uint32_t, int)>(patcher.solveSymbol(index,
+		"__ZN34AMDRadeonX6000_AmdInterruptManager13handleHotPlugE13hpd_source_id17AmdFbDetectReason", start, size));
+	plugSource = reinterpret_cast<uint32_t (*)(void *)>(patcher.solveSymbol(index,
+		"__ZNK22AMDRadeonX6000_AmdLink12getHpdSourceEv", start, size));
+	if (!handlePlug || !plugSource) {
+		patcher.clearError();
+		LOG("the plug routine was not found");
+	}
 	KernelPatcher::RouteRequest screen[] {
+		{"__ZN34AMDRadeonX6000_AmdInterruptManager15startInterruptsEP10IOWorkLoop", traceInterrupts, orgInterrupts},
 		{"__ZN35AMDRadeonX6000_AmdRadeonFramebuffer16getApertureRangeEi", traceAperture, orgAperture},
 		{"__ZN35AMDRadeonX6000_AmdRadeonFramebuffer12getVRAMRangeEv", traceVram, orgVram},
 		{"__ZN35AMDRadeonX6000_AmdRadeonFramebuffer19getPixelInformationEiiiP18IOPixelInformation", tracePixels, orgPixels},
