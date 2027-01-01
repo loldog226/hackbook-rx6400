@@ -657,9 +657,18 @@ TRACE(ttl, (void *a, void *b), (a, b))
 TRACE(allocate, (void *a), (a))
 TRACE(engines, (void *a), (a))
 TRACE(hardware, (void *a, void *b, void *c, void *d, void *e, void *f), (a, b, c, d, e, f))
-TRACE(startEngines, (void *a), (a))
 TRACE(accelerator, (void *a, void *b), (a, b))
 #undef TRACE
+
+// A hang inside this step would leave no trace, so it is announced first, with time for that to reach the file.
+static bool (*org_startEngines)(void *);
+static bool trace_startEngines(void *a) {
+	LOG("step startEngines begins");
+	if (checkKernelArgument("-radeondbg")) IOSleep(5000);
+	bool ok = org_startEngines(a);
+	LOG("step startEngines %s", ok ? "ok" : "FAILED");
+	return ok;
+}
 
 // `graphics` does not make the video engine of the small chip, but the hardware still says that there is one. Apple's
 // start then asks for it, gets nothing and gives up. Bytes 0x84 and 0x87 of what slot 0x158 returns are these two answers.
