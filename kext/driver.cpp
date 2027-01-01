@@ -781,6 +781,49 @@ static void trace(KernelPatcher &patcher, size_t index, mach_vm_address_t start,
 	}
 }
 
+// Markers for the display driver's start, set with -radeondbg. Arguments and results are handed on unread.
+using Step = uint64_t (*)(void *, void *, void *, void *, void *, void *);
+static constexpr size_t Steps = 17;
+static Step orgStep[Steps];
+static const char *stepName[Steps] {"Controller start", "Controller initializeInternals", "Controller setupHwServices", "Controller createFbStubs", "Controller createLinks", "Controller setupLinks", "Controller powerUp", "ControllerNavi2 start", "ControllerNavi2 checkBootLoaderPostCode", "ControllerNavi2 setupBootWatermarks", "ControllerNavi23 createControllerCoreServices", "ControllerNavi23 createControllerServices", "Framebuffer start", "Framebuffer enableController", "Framebuffer initializeBootDisplay", "Framebuffer doPowerStateChange", "Framebuffer programDisplayMode"};
+template <size_t n>
+static uint64_t step(void *a, void *b, void *c, void *d, void *e, void *f) {
+	LOG("display %s begins", stepName[n]);
+	if (lilu_get_interrupts_enabled()) IOSleep(500);   // time for the line to reach the disk
+	auto result = orgStep[n](a, b, c, d, e, f);
+	LOG("display %s done %llx", stepName[n], result & 0xffffffff);
+	return result;
+}
+
+static void traceDisplay(KernelPatcher &patcher, size_t index, mach_vm_address_t start, size_t size) {
+#define STEP(n, symbol) {symbol, step<n>, orgStep[n]}
+	KernelPatcher::RouteRequest requests[Steps] {
+		STEP(0, "__ZN34AMDRadeonX6000_AmdRadeonController5startEP9IOService"),
+		STEP(1, "__ZN34AMDRadeonX6000_AmdRadeonController19initializeInternalsEP9IOService"),
+		STEP(2, "__ZN34AMDRadeonX6000_AmdRadeonController15setupHwServicesEv"),
+		STEP(3, "__ZN34AMDRadeonX6000_AmdRadeonController13createFbStubsEh"),
+		STEP(4, "__ZN34AMDRadeonX6000_AmdRadeonController11createLinksEv"),
+		STEP(5, "__ZN34AMDRadeonX6000_AmdRadeonController10setupLinksEv"),
+		STEP(6, "__ZN34AMDRadeonX6000_AmdRadeonController7powerUpEv"),
+		STEP(7, "__ZN39AMDRadeonX6000_AmdRadeonControllerNavi25startEP9IOService"),
+		STEP(8, "__ZN39AMDRadeonX6000_AmdRadeonControllerNavi223checkBootLoaderPostCodeEv"),
+		STEP(9, "__ZN39AMDRadeonX6000_AmdRadeonControllerNavi219setupBootWatermarksEv"),
+		STEP(10, "__ZN40AMDRadeonX6000_AmdRadeonControllerNavi2328createControllerCoreServicesEv"),
+		STEP(11, "__ZN40AMDRadeonX6000_AmdRadeonControllerNavi2324createControllerServicesEv"),
+		STEP(12, "__ZN35AMDRadeonX6000_AmdRadeonFramebuffer5startEP9IOService"),
+		STEP(13, "__ZN35AMDRadeonX6000_AmdRadeonFramebuffer16enableControllerEv"),
+		STEP(14, "__ZN35AMDRadeonX6000_AmdRadeonFramebuffer21initializeBootDisplayEv"),
+		STEP(15, "__ZN35AMDRadeonX6000_AmdRadeonFramebuffer18doPowerStateChangeENS_15AmdFbPowerStateE"),
+		STEP(16, "__ZN35AMDRadeonX6000_AmdRadeonFramebuffer18programDisplayModeEv"),
+	};
+#undef STEP
+	for (size_t i = 0; i < Steps; i++) {
+		if (patcher.routeMultiple(index, &requests[i], 1, start, size)) continue;
+		patcher.clearError();
+		LOG("display marker %s could not be set", stepName[i]);
+	}
+}
+
 // `-radeonnodisplay` leaves Apple's display driver unstarted. The card's screens stay dark.
 static bool (*org_controller)(void *, void *);
 static bool trace_controller(void *, void *) {
@@ -812,6 +855,7 @@ static void loaded(void *, KernelPatcher &patcher, size_t index, mach_vm_address
 				LOG("the display switch could not be set");
 			}
 		}
+		else if (which == Display && changes.good() && checkKernelArgument("-radeondbg")) traceDisplay(patcher, index, start, size);
 		if (which == Graphics && changes.good()) trace(patcher, index, start, size);
 		state.kexts[which] = !changes.good() ? changes.fault : changes.any() ? "ready" : "nothing to do";
 		LOG("%s: %s", kexts[which].id, state.kexts[which]);
