@@ -644,14 +644,13 @@ static void policy(Changes &changes, uint8_t *start, size_t size) {
 	changes.put<uint8_t>(at + 15, 'x');
 }
 
-// Diagnostic: says how each of Apple's startup steps ended. Every message has a call of its own, so that it can be told
-// apart by its place in this driver even if macOS can't show the text. The empty assembler lines keep them apart.
+// Diagnostic: says how each of Apple's startup steps ended. With -radeondbg this also goes into HackbookRadeon.txt,
+// because these messages don't show up in the log that macOS keeps.
 #define TRACE(name, params, args) \
 	static bool (*org_##name) params; \
 	static bool trace_##name params { \
 		bool ok = org_##name args; \
-		if (ok) { asm volatile("# " #name " ok"); IOLog("HackbookRadeon: step " #name " ok\n"); asm volatile("# " #name " ok end"); } \
-		else { asm volatile("# " #name " failed"); IOLog("HackbookRadeon: step " #name " FAILED\n"); asm volatile("# " #name " failed end"); } \
+		LOG("step " #name " %s", ok ? "ok" : "FAILED"); \
 		return ok; \
 	}
 TRACE(ttl, (void *a, void *b), (a, b))
@@ -675,7 +674,9 @@ static void trace(KernelPatcher &patcher, size_t index, mach_vm_address_t start,
 	};
 	if (!patcher.routeMultiple(index, requests, arrsize(requests), start, size)) {
 		patcher.clearError();
-		IOLog("HackbookRadeon: the step markers could not be set\n");
+		LOG("the step markers could not be set");
+	} else {
+		LOG("step markers set");
 	}
 }
 
