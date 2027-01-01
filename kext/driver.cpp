@@ -868,6 +868,33 @@ static IOReturn traceOnLink(void *me, uint8_t link) {
 	return result;
 }
 
+// After a plug or unplug, the driver tells the policy side of macOS, and tells the screen only if that says yes.
+// With `-radeonconnect` the screen is told whatever it says.
+static uint32_t (*orgNotify)(void *, int, uint8_t);
+static uint32_t traceNotify(void *me, int event, uint8_t link) {
+	auto result = orgNotify(me, event, link);
+	bool force = !(result & 0xff) && checkKernelArgument("-radeonconnect");
+	LOG("link %u change %d: passed on, answer %u%s", link, event, result & 0xff, force ? ", telling the screen anyway" : "");
+	return force ? 1 : result;
+}
+// How many monitors a screen has: the count it uses now, and the one that is waiting for it.
+static uint32_t monitors(void *screen, size_t where) {
+	auto record = *reinterpret_cast<uint8_t **>(static_cast<uint8_t *>(screen) + where);
+	return record ? *reinterpret_cast<uint32_t *>(record + 0xd0) : 0xffffffff;
+}
+static IOReturn (*orgChange)(void *);
+static IOReturn traceChange(void *me) {
+	static int said {0};
+	bool say = said++ < 16;
+	if (say) {
+		LOG("screen %p told of a change: monitors %d, waiting %d", me, monitors(me, 0x81c8), monitors(me, 0x81d0));
+		if (lilu_get_interrupts_enabled()) IOSleep(300);
+	}
+	auto result = orgChange(me);
+	if (say) LOG("screen %p after it: monitors %d, result %x", me, monitors(me, 0x81c8), result);
+	return result;
+}
+
 static void traceDisplay(KernelPatcher &patcher, size_t index, mach_vm_address_t start, size_t size) {
 #define STEP(n, symbol) {symbol, step<n>, orgStep[n]}
 	KernelPatcher::RouteRequest requests[Steps] {
@@ -897,6 +924,8 @@ static void traceDisplay(KernelPatcher &patcher, size_t index, mach_vm_address_t
 		{"__ZNK22AMDRadeonX6000_AmdLink11getHpdStateEv", traceHpd, orgHpd},
 		{"__ZN22AMDRadeonX6000_AmdLink10detectLinkE17AmdFbDetectReasonP18DetectedLinkStatus", traceDetect, orgDetect},
 		{"__ZN34AMDRadeonX6000_AmdRadeonController19detectDisplayOnLinkEh", traceOnLink, orgOnLink},
+		{"__ZNK30AMDRadeonX6000_AmdAgdcServices16notifyLinkChangeE18AmdLinkChangeEventh", traceNotify, orgNotify},
+		{"__ZN35AMDRadeonX6000_AmdRadeonFramebuffer16connectionChangeEv", traceChange, orgChange},
 	};
 	for (size_t i = 0; i < arrsize(screen); i++) {
 		if (patcher.routeMultiple(index, &screen[i], 1, start, size)) continue;
