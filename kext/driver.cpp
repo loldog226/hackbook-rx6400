@@ -657,10 +657,26 @@ TRACE(ttl, (void *a, void *b), (a, b))
 TRACE(allocate, (void *a), (a))
 TRACE(engines, (void *a), (a))
 TRACE(hardware, (void *a, void *b, void *c, void *d, void *e, void *f), (a, b, c, d, e, f))
-TRACE(channels, (void *a, bool b), (a, b))
 TRACE(startEngines, (void *a), (a))
 TRACE(accelerator, (void *a, void *b), (a, b))
 #undef TRACE
+
+// `graphics` does not make the video engine of the small chip, but the hardware still says that there is one. Apple's
+// start then asks for it, gets nothing and gives up. Bytes 0x84 and 0x87 of what slot 0x158 returns are these two answers.
+static bool (*org_channels)(void *, bool);
+static bool trace_channels(void *a, bool b) {
+	bool ok = org_channels(a, b);
+	LOG("step channels %s", ok ? "ok" : "FAILED");
+	auto hardware = *reinterpret_cast<void **>(static_cast<uint8_t *>(a) + 0x1a38);
+	if (ok && hardware) {
+		auto ask = reinterpret_cast<uint8_t *(*)(void *)>((*reinterpret_cast<void ***>(hardware))[0x158 / 8]);
+		if (auto has = ask(hardware)) {
+			LOG("video flags were %u %u, now off", has[0x84], has[0x87]);
+			has[0x84] = has[0x87] = 0;
+		}
+	}
+	return ok;
+}
 
 // Apple's start calls stop when it gives up, while everything it made is still there. The places below are from the code of
 // that start function. Slot 0x2a0 is the yes/no question to the hardware that comes after the channels.
