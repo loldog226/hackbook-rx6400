@@ -868,14 +868,31 @@ static IOReturn traceOnLink(void *me, uint8_t link) {
 	return result;
 }
 
-// After a plug or unplug, the driver tells the policy side of macOS, and tells the screen only if that says yes.
-// With `-radeonconnect` the screen is told whatever it says.
+// After a plug or unplug, the driver tells the policy side of macOS, and waits for it to say which screen gets the monitor.
+// Here nothing does. With `-radeonconnect` this makes the two calls that the policy would make, for the first screen.
+struct ScreenMonitor { uint32_t screen, port, stream; };   // port: the connector's number plus one, 0 for none
+struct ScreenOnline { uint32_t screen, online; };
+using PolicyCall = IOReturn (*)(void *, void *, size_t);
+static PolicyCall assignMonitor, setOnline;
 static uint32_t (*orgNotify)(void *, int, uint8_t);
 static uint32_t traceNotify(void *me, int event, uint8_t link) {
 	auto result = orgNotify(me, event, link);
-	bool force = !(result & 0xff) && checkKernelArgument("-radeonconnect");
-	LOG("link %u change %d: passed on, answer %u%s", link, event, result & 0xff, force ? ", telling the screen anyway" : "");
-	return force ? 1 : result;
+	LOG("link %u change %d: passed on, answer %u", link, event, result & 0xff);
+	static int first {-1};   // the link whose monitor the first screen has
+	if (!checkKernelArgument("-radeonconnect") || !assignMonitor || !setOnline || link > 1) return result;
+	if (event == 0 && first < 0) {
+		ScreenMonitor monitor {0, static_cast<uint32_t>(link) + 1, 0};
+		ScreenOnline online {0, 1};
+		auto given = assignMonitor(me, &monitor, sizeof(monitor));
+		auto lit = setOnline(me, &online, sizeof(online));
+		LOG("gave link %u to screen 0: result %x, online result %x", link, given, lit);
+		if (!given) first = link;
+	} else if (event == 1 && first == link) {
+		ScreenMonitor monitor {0, 0, 0};
+		LOG("took link %u from screen 0: result %x", link, assignMonitor(me, &monitor, sizeof(monitor)));
+		first = -1;
+	}
+	return result;
 }
 // How many monitors a screen has: the count it uses now, and the one that is waiting for it.
 static uint32_t monitors(void *screen, size_t where) {
@@ -917,6 +934,14 @@ static void traceDisplay(KernelPatcher &patcher, size_t index, mach_vm_address_t
 		STEP(16, "__ZN35AMDRadeonX6000_AmdRadeonFramebuffer18programDisplayModeEv"),
 	};
 #undef STEP
+	assignMonitor = reinterpret_cast<PolicyCall>(patcher.solveSymbol(index,
+		"__ZN30AMDRadeonX6000_AmdAgdcServices20setStreamAssociationEP21AGDCStreamAssociate_tm", start, size));
+	setOnline = reinterpret_cast<PolicyCall>(patcher.solveSymbol(index,
+		"__ZN30AMDRadeonX6000_AmdAgdcServices11setFbOnlineEP14AGDCFBOnline_tm", start, size));
+	if (!assignMonitor || !setOnline) {
+		patcher.clearError();
+		LOG("the calls to give a screen its monitor were not found");
+	}
 	KernelPatcher::RouteRequest screen[] {
 		{"__ZN35AMDRadeonX6000_AmdRadeonFramebuffer16getApertureRangeEi", traceAperture, orgAperture},
 		{"__ZN35AMDRadeonX6000_AmdRadeonFramebuffer12getVRAMRangeEv", traceVram, orgVram},
