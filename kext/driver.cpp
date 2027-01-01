@@ -16,6 +16,8 @@
 #include <libkern/OSKextLib.h>
 #include <mach/thread_act.h>
 #include <pexpert/pexpert.h>
+#include <IOKit/IODeviceMemory.h>
+#include <IOKit/graphics/IOGraphicsTypes.h>
 #include "firmware.hpp"
 #include "start_values.hpp"
 
@@ -800,6 +802,38 @@ static uint64_t step(void *a, void *b, void *c, void *d, void *e, void *f) {
 	return result;
 }
 
+// What the card's driver tells macOS about the screen's memory. macOS panics in `initFB` right after it has asked.
+static IODeviceMemory *(*orgAperture)(void *, int);
+static IODeviceMemory *traceAperture(void *me, int aperture) {
+	auto range = orgAperture(me, aperture);
+	static int said {0};
+	if (said++ < 12) {
+		IOByteCount part {0};
+		uint64_t address = range ? range->getPhysicalSegment(0, &part, kIOMemoryMapperNone) : 0;
+		LOG("screen memory %d: at %llx, length %llx", aperture, address, range ? static_cast<uint64_t>(range->getLength()) : 0);
+		if (lilu_get_interrupts_enabled()) IOSleep(300);
+	}
+	return range;
+}
+static IODeviceMemory *(*orgVram)(void *);
+static IODeviceMemory *traceVram(void *me) {
+	auto range = orgVram(me);
+	static int said {0};
+	if (said++ < 6) LOG("card memory: length %llx", range ? static_cast<uint64_t>(range->getLength()) : 0);
+	return range;
+}
+static IOReturn (*orgPixels)(void *, int, int, int, IOPixelInformation *);
+static IOReturn tracePixels(void *me, int mode, int depth, int aperture, IOPixelInformation *pixels) {
+	auto result = orgPixels(me, mode, depth, aperture, pixels);
+	static int said {0};
+	if (pixels && said++ < 12) {
+		LOG("screen %u x %u, %u bytes a line, %u bits, result %x", pixels->activeWidth, pixels->activeHeight,
+		    pixels->bytesPerRow, pixels->bitsPerPixel, result);
+		if (lilu_get_interrupts_enabled()) IOSleep(300);
+	}
+	return result;
+}
+
 static void traceDisplay(KernelPatcher &patcher, size_t index, mach_vm_address_t start, size_t size) {
 #define STEP(n, symbol) {symbol, step<n>, orgStep[n]}
 	KernelPatcher::RouteRequest requests[Steps] {
@@ -822,6 +856,16 @@ static void traceDisplay(KernelPatcher &patcher, size_t index, mach_vm_address_t
 		STEP(16, "__ZN35AMDRadeonX6000_AmdRadeonFramebuffer18programDisplayModeEv"),
 	};
 #undef STEP
+	KernelPatcher::RouteRequest screen[] {
+		{"__ZN35AMDRadeonX6000_AmdRadeonFramebuffer16getApertureRangeEi", traceAperture, orgAperture},
+		{"__ZN35AMDRadeonX6000_AmdRadeonFramebuffer12getVRAMRangeEv", traceVram, orgVram},
+		{"__ZN35AMDRadeonX6000_AmdRadeonFramebuffer19getPixelInformationEiiiP18IOPixelInformation", tracePixels, orgPixels},
+	};
+	for (size_t i = 0; i < arrsize(screen); i++) {
+		if (patcher.routeMultiple(index, &screen[i], 1, start, size)) continue;
+		patcher.clearError();
+		LOG("screen marker %lu could not be set", i);
+	}
 	for (size_t i = 0; i < Steps; i++) {
 		if (patcher.routeMultiple(index, &requests[i], 1, start, size)) continue;
 		patcher.clearError();
