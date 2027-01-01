@@ -595,6 +595,10 @@ static void display(Changes &changes, uint8_t *start, size_t size) {
 	// a clock manager with no table of clocks, and the driver panics in `AmdDalHelper::powerUp`. Linux builds it like Navi 21.
 	static const int16_t manager[] {0x41, 0x83, 0xc5, 0xd8, 0x4c, 0x89, 0xf7, 0x48, 0x89, 0xc6, 0x4c, 0x89, 0xfa, 0x4c, 0x89, 0xe1,
 		0x41, 0x83, 0xfd, 0x1d, 0x0f, 0x87};
+	// The display's setup asks "is it 0x28 to 0x45?" once more before it takes its table of limits. Without this, 0x46 gets
+	// "not valid soc bounding box" and goes on without one.
+	static const int16_t bounds[] {0x8b, 0x48, 0x34, 0x83, 0xc1, 0xd8, 0x83, 0xf9, 0x1e, 0x0f, 0x83};
+	if (auto at = changes.only(bounds, start, size, why)) changes.put<uint8_t>(at + 8, 0x1f);
 	if (auto at = changes.only(version, start, size, why)) changes.put<uint8_t>(at + 5, 0x14);
 	if (auto at = changes.only(clocks, start, size, why)) changes.put<uint8_t>(at + 5, 0x14);
 	if (auto at = changes.only(controller, start, size, why)) changes.put<uint8_t>(at + 7, 0x14);
@@ -834,6 +838,36 @@ static IOReturn tracePixels(void *me, int mode, int depth, int aperture, IOPixel
 	return result;
 }
 
+// What the driver finds on each connector. The numbers are read from Apple's own record of the link: +0x18 the connector,
+// +0x4c what changed, +0x54 connected or not, +0x58 the kind of signal.
+static uint32_t (*orgHpd)(void *);
+static uint32_t traceHpd(void *me) {
+	auto result = orgHpd(me);
+	static int said {0};
+	if (said++ < 12) LOG("connector %x: plug pin %u", *reinterpret_cast<uint32_t *>(static_cast<uint8_t *>(me) + 0x18), result & 0xff);
+	return result;
+}
+static IOReturn (*orgDetect)(void *, int, void *);
+static IOReturn traceDetect(void *me, int reason, void *status) {
+	auto result = orgDetect(me, reason, status);
+	static int said {0};
+	if (said++ < 16) {
+		auto link = static_cast<uint8_t *>(me);
+		LOG("connector %x: detect (reason %d) result %x, connected %u, signal %x, change %x",
+		    *reinterpret_cast<uint32_t *>(link + 0x18), reason, result, link[0x54],
+		    *reinterpret_cast<uint32_t *>(link + 0x58), *reinterpret_cast<uint32_t *>(link + 0x4c));
+		if (lilu_get_interrupts_enabled()) IOSleep(300);
+	}
+	return result;
+}
+static IOReturn (*orgOnLink)(void *, uint8_t);
+static IOReturn traceOnLink(void *me, uint8_t link) {
+	auto result = orgOnLink(me, link);
+	static int said {0};
+	if (said++ < 12) LOG("screen check on link %u: result %x", link, result);
+	return result;
+}
+
 static void traceDisplay(KernelPatcher &patcher, size_t index, mach_vm_address_t start, size_t size) {
 #define STEP(n, symbol) {symbol, step<n>, orgStep[n]}
 	KernelPatcher::RouteRequest requests[Steps] {
@@ -860,6 +894,9 @@ static void traceDisplay(KernelPatcher &patcher, size_t index, mach_vm_address_t
 		{"__ZN35AMDRadeonX6000_AmdRadeonFramebuffer16getApertureRangeEi", traceAperture, orgAperture},
 		{"__ZN35AMDRadeonX6000_AmdRadeonFramebuffer12getVRAMRangeEv", traceVram, orgVram},
 		{"__ZN35AMDRadeonX6000_AmdRadeonFramebuffer19getPixelInformationEiiiP18IOPixelInformation", tracePixels, orgPixels},
+		{"__ZNK22AMDRadeonX6000_AmdLink11getHpdStateEv", traceHpd, orgHpd},
+		{"__ZN22AMDRadeonX6000_AmdLink10detectLinkE17AmdFbDetectReasonP18DetectedLinkStatus", traceDetect, orgDetect},
+		{"__ZN34AMDRadeonX6000_AmdRadeonController19detectDisplayOnLinkEh", traceOnLink, orgOnLink},
 	};
 	for (size_t i = 0; i < arrsize(screen); i++) {
 		if (patcher.routeMultiple(index, &screen[i], 1, start, size)) continue;
