@@ -582,6 +582,12 @@ static void display(Changes &changes, uint8_t *start, size_t size) {
 	changes.code("__ZNK32AMDRadeonX6000_AmdAsicInfoNavi2327getEnumeratedRevisionNumberEv", 0xb, navi23, mine);
 	if (!chip.small) return;
 
+	// Apple's `setupBootWatermarks` ends with one write for each of six pipes (registers 0x3aeb, 0x3bc7, then every 0xdc).
+	// This chip has two. After the second write, jump to the end. (mov rdi, [rbx+0x78f0] becomes jmp +0x5e)
+	static const uint8_t third[] {0x48, 0x8b, 0xbb, 0xf0, 0x78, 0x00, 0x00, 0x48, 0x8b, 0x07, 0xbe, 0xa3, 0x3c, 0x00, 0x00};
+	static const uint8_t leavePipes[] {0xeb, 0x5e, 0x90, 0x90, 0x90, 0x90, 0x90, 0x48, 0x8b, 0x07, 0xbe, 0xa3, 0x3c, 0x00, 0x00};
+	changes.code("__ZN39AMDRadeonX6000_AmdRadeonControllerNavi219setupBootWatermarksEv", 0x36a, third, leavePipes);
+
 	// The display part of Navi 24 (3.0.3) is the one of Navi 23 (3.0.2) with two of everything in place of five.
 	// First, the places that ask "is it 0x3c to 0x45?" also take 0x46.
 	const char *why = "the display code is different";
