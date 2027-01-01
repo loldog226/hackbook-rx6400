@@ -659,8 +659,19 @@ TRACE(ttl, (void *a, void *b), (a, b))
 TRACE(allocate, (void *a), (a))
 TRACE(engines, (void *a), (a))
 TRACE(hardware, (void *a, void *b, void *c, void *d, void *e, void *f), (a, b, c, d, e, f))
-TRACE(accelerator, (void *a, void *b), (a, b))
 #undef TRACE
+
+// `-radeonno3d` leaves the 3D driver unstarted, to tell whether a freeze comes from it or from the display driver.
+static bool (*org_accelerator)(void *, void *);
+static bool trace_accelerator(void *a, void *b) {
+	if (checkKernelArgument("-radeonno3d")) {
+		LOG("3D driver left off");
+		return false;
+	}
+	bool ok = org_accelerator(a, b);
+	LOG("step accelerator %s", ok ? "ok" : "FAILED");
+	return ok;
+}
 
 // A hang inside this step would leave no trace, so it is announced first, with time for that to reach the file.
 static bool (*org_startEngines)(void *);
