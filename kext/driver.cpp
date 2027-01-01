@@ -781,6 +781,13 @@ static void trace(KernelPatcher &patcher, size_t index, mach_vm_address_t start,
 	}
 }
 
+// `-radeonnodisplay` leaves Apple's display driver unstarted. The card's screens stay dark.
+static bool (*org_controller)(void *, void *);
+static bool trace_controller(void *, void *) {
+	LOG("display driver left off");
+	return false;
+}
+
 static void loaded(void *, KernelPatcher &patcher, size_t index, mach_vm_address_t start, size_t size) {
 	for (size_t which = 0; which < Kexts; which++) {
 		if (kexts[which].loadIndex != index) continue;
@@ -798,6 +805,13 @@ static void loaded(void *, KernelPatcher &patcher, size_t index, mach_vm_address
 			}
 		}
 		changes.apply();
+		if (which == Display && checkKernelArgument("-radeonnodisplay")) {
+			KernelPatcher::RouteRequest request {"__ZN34AMDRadeonX6000_AmdRadeonController5startEP9IOService", trace_controller, org_controller};
+			if (!patcher.routeMultiple(index, &request, 1, start, size)) {
+				patcher.clearError();
+				LOG("the display switch could not be set");
+			}
+		}
 		if (which == Graphics && changes.good()) trace(patcher, index, start, size);
 		state.kexts[which] = !changes.good() ? changes.fault : changes.any() ? "ready" : "nothing to do";
 		LOG("%s: %s", kexts[which].id, state.kexts[which]);
