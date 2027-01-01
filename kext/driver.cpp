@@ -876,7 +876,7 @@ static IOReturn replayPlug(OSObject *, void *, void *, void *, void *) {
 	return kIOReturnSuccess;
 }
 static void replayLater(void *, wait_result_t) {
-	IOSleep(45000);
+	IOSleep(15000);
 	if (!monitorGiven && interrupts && workLoop) workLoop->runAction(replayPlug, workLoop);
 	thread_terminate(current_thread());
 }
@@ -995,6 +995,10 @@ static IOReturn traceMode(void *me, int mode, int depth) {
 	if (lilu_get_interrupts_enabled()) IOSleep(300);
 	auto result = orgMode(me, mode, depth);
 	LOG("screen %p set mode result %x", me, result);
+	IOPixelInformation pixels {};
+	if (!orgPixels(me, mode, depth, 0, &pixels))
+		LOG("that mode is %u x %u, %u bits a pixel, %u a colour, format %.63s", pixels.activeWidth, pixels.activeHeight,
+		    pixels.bitsPerPixel, pixels.bitsPerComponent, pixels.pixelFormat);
 	return result;
 }
 static IOReturn (*orgDDC)(void *, int, uint32_t, uint32_t, uint32_t, uint8_t *, uint64_t *);
