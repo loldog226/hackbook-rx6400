@@ -644,6 +644,41 @@ static void policy(Changes &changes, uint8_t *start, size_t size) {
 	changes.put<uint8_t>(at + 15, 'x');
 }
 
+// Diagnostic: says how each of Apple's startup steps ended. Every message has a call of its own, so that it can be told
+// apart by its place in this driver even if macOS can't show the text. The empty assembler lines keep them apart.
+#define TRACE(name, params, args) \
+	static bool (*org_##name) params; \
+	static bool trace_##name params { \
+		bool ok = org_##name args; \
+		if (ok) { asm volatile("# " #name " ok"); IOLog("HackbookRadeon: step " #name " ok\n"); asm volatile("# " #name " ok end"); } \
+		else { asm volatile("# " #name " failed"); IOLog("HackbookRadeon: step " #name " FAILED\n"); asm volatile("# " #name " failed end"); } \
+		return ok; \
+	}
+TRACE(ttl, (void *a, void *b), (a, b))
+TRACE(allocate, (void *a), (a))
+TRACE(engines, (void *a), (a))
+TRACE(hardware, (void *a, void *b, void *c, void *d, void *e, void *f), (a, b, c, d, e, f))
+TRACE(channels, (void *a, bool b), (a, b))
+TRACE(startEngines, (void *a), (a))
+TRACE(accelerator, (void *a, void *b), (a, b))
+#undef TRACE
+
+static void trace(KernelPatcher &patcher, size_t index, mach_vm_address_t start, size_t size) {
+	KernelPatcher::RouteRequest requests[] {
+		{"__ZN28AMDRadeonX6000_AMDRTHardware13initializeTtlEP16_GART_PARAMETERS", trace_ttl, org_ttl},
+		{"__ZN32AMDRadeonX6000_AMDNavi23Hardware17allocateHWEnginesEv", trace_allocate, org_allocate},
+		{"__ZN26AMDRadeonX6000_AMDHardware19initializeHWEnginesEv", trace_engines, org_engines},
+		{"__ZN26AMDRadeonX6000_AMDHardware4initEP11IOPCIDeviceP28AMDRadeonX6000_IAMDHWHandlerRjP16_GART_PARAMETERSP14_FB_PARAMETERS", trace_hardware, org_hardware},
+		{"__ZN37AMDRadeonX6000_AMDGraphicsAccelerator19createAccelChannelsEb", trace_channels, org_channels},
+		{"__ZN26AMDRadeonX6000_AMDHardware14startHWEnginesEv", trace_startEngines, org_startEngines},
+		{"__ZN37AMDRadeonX6000_AMDGraphicsAccelerator5startEP9IOService", trace_accelerator, org_accelerator},
+	};
+	if (!patcher.routeMultiple(index, requests, arrsize(requests), start, size)) {
+		patcher.clearError();
+		IOLog("HackbookRadeon: the step markers could not be set\n");
+	}
+}
+
 static void loaded(void *, KernelPatcher &patcher, size_t index, mach_vm_address_t start, size_t size) {
 	for (size_t which = 0; which < Kexts; which++) {
 		if (kexts[which].loadIndex != index) continue;
@@ -661,6 +696,7 @@ static void loaded(void *, KernelPatcher &patcher, size_t index, mach_vm_address
 			}
 		}
 		changes.apply();
+		if (which == Graphics && changes.good()) trace(patcher, index, start, size);
 		state.kexts[which] = !changes.good() ? changes.fault : changes.any() ? "ready" : "nothing to do";
 		LOG("%s: %s", kexts[which].id, state.kexts[which]);
 		tell();
