@@ -82,9 +82,10 @@ static void tellParts() {
 
 static void keep(void *, wait_result_t) {
 	size_t written {0};
-	for (int round = 0; round < 300; round++) {   // ten minutes
-		IOSleep(2000);
-		tellParts();
+	for (int round = 0; round < 6000; round++) {   // ten minutes
+		IOSleep(100);
+		if (round % 20 == 0) tellParts();
+		if (round % 10 == 0 && round < 1200) LOG("alive");   // the last one tells when the PC froze
 		auto size = min(__atomic_load_n(&saidEnd, __ATOMIC_RELAXED), sizeof(said));
 		if (size != written && writeSaid(size)) written = size;   // fails until macOS has opened the disk
 	}
@@ -704,6 +705,23 @@ static void trace_stop(void *a, void *b) {
 	org_stop(a, b);
 }
 
+// What comes after a good start. The arguments and the result are handed on unread.
+#define AFTER(name) \
+	static uint64_t (*org_##name)(void *, void *, void *, void *, void *, void *); \
+	static uint64_t trace_##name(void *a, void *b, void *c, void *d, void *e, void *f) { \
+		LOG("step " #name " begins"); \
+		if (checkKernelArgument("-radeondbg") && lilu_get_interrupts_enabled()) IOSleep(500); \
+		auto result = org_##name(a, b, c, d, e, f); \
+		LOG("step " #name " returned %llx", result & 0xff); \
+		return result; \
+	}
+AFTER(deviceStart)
+AFTER(powerUpHW)
+AFTER(powerUp)
+AFTER(powerUpEngines)
+AFTER(pm4PowerUp)
+#undef AFTER
+
 static void trace(KernelPatcher &patcher, size_t index, mach_vm_address_t start, size_t size) {
 	appleStart = patcher.solveSymbol(index, "__ZN37AMDRadeonX6000_AMDGraphicsAccelerator5startEP9IOService", start, size);
 	patcher.clearError();
@@ -723,6 +741,22 @@ static void trace(KernelPatcher &patcher, size_t index, mach_vm_address_t start,
 		LOG("the step markers could not be set");
 	} else {
 		LOG("step markers set");
+	}
+
+	// One at a time: if one can't be set, the others stay.
+#define AFTER(symbol, name) {symbol, trace_##name, org_##name}
+	KernelPatcher::RouteRequest after[] {
+		AFTER("__ZN29AMDRadeonX6000_AMDAccelDevice11deviceStartEv", deviceStart),
+		AFTER("__ZN37AMDRadeonX6000_AMDGraphicsAccelerator9powerUpHWEv", powerUpHW),
+		AFTER("__ZN32AMDRadeonX6000_AMDNavi23Hardware7powerUpEv", powerUp),
+		AFTER("__ZN26AMDRadeonX6000_AMDHardware16powerUpHWEnginesEv", powerUpEngines),
+		AFTER("__ZN32AMDRadeonX6000_AMDGFX10PM4Engine7powerUpEv", pm4PowerUp),
+	};
+#undef AFTER
+	for (size_t i = 0; i < arrsize(after); i++) {
+		if (patcher.routeMultiple(index, &after[i], 1, start, size)) continue;
+		patcher.clearError();
+		LOG("marker %lu after the start could not be set", i);
 	}
 
 	// On its own, so that the step markers stay if this one can't be set.
