@@ -894,6 +894,16 @@ static uint32_t traceNotify(void *me, int event, uint8_t link) {
 	}
 	return result;
 }
+// The driver asks the policy side to approve each resolution. With nobody there the answer stays blank, which counts as an
+// internal error, and macOS ends up with no resolution at all. With `-radeonconnect` a blank answer counts as approval.
+static uint32_t (*orgApprove)(void *, uint32_t, void *, void *);
+static uint32_t traceApprove(void *me, uint32_t screen, void *timing, void *path) {
+	auto result = orgApprove(me, screen, timing, path);
+	bool approve = result == 0xe00002c9 && checkKernelArgument("-radeonconnect");
+	static int said {0};
+	if (said++ < 8) LOG("screen %u: the policy's answer about a resolution was %x%s", screen, result, approve ? ", approved instead" : "");
+	return approve ? 0 : result;
+}
 // How many monitors a screen has: the count it uses now, and the one that is waiting for it.
 static uint32_t monitors(void *screen, size_t where) {
 	auto record = *reinterpret_cast<uint8_t **>(static_cast<uint8_t *>(screen) + where);
@@ -925,14 +935,14 @@ static IOReturn (*orgValidate)(void *, void *, uint64_t);
 static IOReturn traceValidate(void *me, void *description, uint64_t size) {
 	uint32_t width = 0, height = 0, clock = 0;
 	if (description && size >= sizeof(IODetailedTimingInformationV2)) {
-		auto timing = static_cast<IODetailedTimingInformationV2 *>(description);
+		auto timing = reinterpret_cast<IODetailedTimingInformationV2 *>(static_cast<uint8_t *>(description) + (size == 0xcc ? 0x2c : 0));
 		width = timing->horizontalActive;
 		height = timing->verticalActive;
 		clock = static_cast<uint32_t>(timing->pixelClock / 1000);
 	}
 	auto result = orgValidate(me, description, size);
 	static int said {0};
-	if (said++ < 60) LOG("screen %p timing %u x %u at %u kHz (%llu bytes): result %x", me, width, height, clock, size, result);
+	if (said++ < 80) LOG("screen %p timing %u x %u at %u kHz (%llu bytes): result %x", me, width, height, clock, size, result);
 	return result;
 }
 static IOReturn (*orgMode)(void *, int, int);
@@ -996,6 +1006,7 @@ static void traceDisplay(KernelPatcher &patcher, size_t index, mach_vm_address_t
 		{"__ZN22AMDRadeonX6000_AmdLink10detectLinkE17AmdFbDetectReasonP18DetectedLinkStatus", traceDetect, orgDetect},
 		{"__ZN34AMDRadeonX6000_AmdRadeonController19detectDisplayOnLinkEh", traceOnLink, orgOnLink},
 		{"__ZNK30AMDRadeonX6000_AmdAgdcServices16notifyLinkChangeE18AmdLinkChangeEventh", traceNotify, orgNotify},
+		{"__ZN30AMDRadeonX6000_AmdAgdcServices20notifyModeValidationEjP28AmdDetailedTimingInformationP16AmdFbDisplayPath", traceApprove, orgApprove},
 		{"__ZN35AMDRadeonX6000_AmdRadeonFramebuffer16connectionChangeEv", traceChange, orgChange},
 		{"__ZN35AMDRadeonX6000_AmdRadeonFramebuffer18setDetailedTimingsEP7OSArray", traceTimings, orgTimings},
 		{"__ZN35AMDRadeonX6000_AmdRadeonFramebuffer22validateDetailedTimingEPvy", traceValidate, orgValidate},
