@@ -662,7 +662,28 @@ TRACE(startEngines, (void *a), (a))
 TRACE(accelerator, (void *a, void *b), (a, b))
 #undef TRACE
 
+// Apple's start calls stop when it gives up, while everything it made is still there. The places below are from the code of
+// that start function. Slot 0x2a0 is the yes/no question to the hardware that comes after the channels.
+static mach_vm_address_t appleStart, appleStartEngines;
+static void (*org_stop)(void *, void *);
+static void trace_stop(void *a, void *b) {
+	auto me = static_cast<uint8_t *>(a);
+	auto has = [me](size_t at) { return *reinterpret_cast<void **>(me + at) ? "yes" : "NO"; };
+	LOG("check: hardware %s, first memory %s, second memory %s, power service %s", has(0x1a38), has(0x19f8), has(0x1fa8), has(0x1f40));
+	LOG("check: field dc8 %x, flags %x", *reinterpret_cast<uint32_t *>(me + 0xdc8), me[0x1e88]);
+	if (auto hardware = *reinterpret_cast<mach_vm_address_t **>(me + 0x1a38)) {
+		auto question = (*reinterpret_cast<mach_vm_address_t **>(hardware))[0x2a0 / 8];
+		LOG("check: slot 2a0 %s startHWEngines, at start%+lld", question == appleStartEngines ? "is" : "is NOT",
+		    static_cast<long long>(question - appleStart));
+	}
+	org_stop(a, b);
+}
+
 static void trace(KernelPatcher &patcher, size_t index, mach_vm_address_t start, size_t size) {
+	appleStart = patcher.solveSymbol(index, "__ZN37AMDRadeonX6000_AMDGraphicsAccelerator5startEP9IOService", start, size);
+	patcher.clearError();
+	appleStartEngines = patcher.solveSymbol(index, "__ZN26AMDRadeonX6000_AMDHardware14startHWEnginesEv", start, size);
+	patcher.clearError();
 	KernelPatcher::RouteRequest requests[] {
 		{"__ZN28AMDRadeonX6000_AMDRTHardware13initializeTtlEP16_GART_PARAMETERS", trace_ttl, org_ttl},
 		{"__ZN32AMDRadeonX6000_AMDNavi23Hardware17allocateHWEnginesEv", trace_allocate, org_allocate},
@@ -677,6 +698,15 @@ static void trace(KernelPatcher &patcher, size_t index, mach_vm_address_t start,
 		LOG("the step markers could not be set");
 	} else {
 		LOG("step markers set");
+	}
+
+	// On its own, so that the step markers stay if this one can't be set.
+	KernelPatcher::RouteRequest stop {"__ZN37AMDRadeonX6000_AMDGraphicsAccelerator4stopEP9IOService", trace_stop, org_stop};
+	if (!patcher.routeMultiple(index, &stop, 1, start, size)) {
+		patcher.clearError();
+		LOG("the stop check could not be set");
+	} else {
+		LOG("stop check set");
 	}
 }
 
