@@ -612,6 +612,22 @@ static void display(Changes &changes, uint8_t *start, size_t size) {
 	if (auto at = changes.only(memory, start, size, why)) changes.put<uint8_t>(at + 5, 0x27);
 	if (auto at = changes.only(manager, start, size, why)) changes.put<uint8_t>(at + 19, 0x27);
 
+	// The colour conversion on the way out of the card is the one block whose registers sit elsewhere on 3.0.3: four
+	// further on. With Navi 23's table the numbers land in the wrong registers and the screen gets wrong colours.
+	// The table has a line of six (five screens and a blank) for the mode and for the first and last register of each of
+	// the two matrices. Navi 24 has two screens.
+	static const int16_t matrix[] {0x95, 0x95, 0x00, 0x00, 0xa2, 0x95, 0x00, 0x00, 0xaf, 0x95, 0x00, 0x00, 0xbc, 0x95, 0x00, 0x00, 0xc9, 0x95, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x96, 0x95, 0x00, 0x00, 0xa3, 0x95, 0x00, 0x00};
+	static const int16_t format[] {0x2f, 0x93, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x94, 0x95, 0x00, 0x00};
+	if (auto at = changes.only(matrix, start, size, why))
+		for (size_t line = 0; line < 5; line++)
+			for (size_t screen = 0; screen < 2; screen++) {
+				auto place = at + line * 24 + screen * 4;
+				uint32_t number;
+				lilu_os_memcpy(&number, place, sizeof(number));
+				changes.put<uint32_t>(place, number + 4);
+			}
+	if (auto at = changes.only(format, start, size, why)) changes.put<uint32_t>(at + 8, 0x9598);
+
 	// Then the numbers: how many screens, pipes, encoders and so on this chip has.
 	static const int16_t pool[] {0x48, 0x8d, 0x0d, -1, -1, -1, -1, 0x49, 0x89, 0x8d, 0x68, 0x04, 0x00, 0x00,   // the list of numbers
 		0x48, 0x8d, 0x0d, -1, -1, -1, -1, 0x49, 0x89, 0x8d, 0x60, 0x04, 0x00, 0x00,
