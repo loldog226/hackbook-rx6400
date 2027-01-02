@@ -327,9 +327,13 @@ public:
 
 // The security processor starts the card with these four parts. Apple's driver asks this function for each of them
 // before it takes its own copy, and Apple's answer is always "there is none".
+// On macOS 26 that answer is shared: Apple's build keeps one copy of all functions that only return the same number, so
+// other parts of the driver arrive here too, with anything in `name`. A real request names the part with a text that
+// lies in the library's own code.
+static uintptr_t libraryStart;
 static uint32_t (*orgGetExternalFirmware)(void *, void *, const char *);
 static uint32_t getExternalFirmware(void *context, void *to, const char *name) {
-	if (to && name) {
+	if (to && name && reinterpret_cast<uintptr_t>(name) - libraryStart < 0x500000) {
 		for (size_t i = 0; i < SecurityParts; i++) {
 			auto &part = state.chip->security[i];
 			if (strcmp(name, part.name) != 0) continue;
@@ -1248,6 +1252,7 @@ static void loaded(void *, KernelPatcher &patcher, size_t index, mach_vm_address
 		if (which == Display) display(changes, text, size);
 		if (which == Policy) policy(changes, text, size);
 		if (which == Library && state.chip->parts && changes.good()) {
+			libraryStart = start;
 			KernelPatcher::RouteRequest request {"_psp_get_external_fw", getExternalFirmware, orgGetExternalFirmware};
 			if (!patcher.routeMultiple(index, &request, 1, start, size)) {
 				patcher.clearError();
