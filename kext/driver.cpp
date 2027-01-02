@@ -870,10 +870,14 @@ static const char *stepName[Steps] {"Controller start", "Controller initializeIn
 template <size_t n>
 static uint64_t step(void *a, void *b, void *c, void *d, void *e, void *f) {
 	LOG("display %s begins", stepName[n]);
-	if (lilu_get_interrupts_enabled()) IOSleep(500);   // time for the line to reach the disk
+	if (checkKernelArgument("-radeondbg") && lilu_get_interrupts_enabled()) IOSleep(500);   // time for the line to reach the disk
 	auto result = orgStep[n](a, b, c, d, e, f);
 	LOG("display %s done %llx", stepName[n], result & 0xffffffff);
 	return result;
+}
+
+static void pauseForLog() {
+	if (checkKernelArgument("-radeondbg") && lilu_get_interrupts_enabled()) IOSleep(300);
 }
 
 // What the card's driver tells macOS about the screen's memory. macOS panics in `initFB` right after it has asked.
@@ -885,7 +889,7 @@ static IODeviceMemory *traceAperture(void *me, int aperture) {
 		IOByteCount part {0};
 		uint64_t address = range ? range->getPhysicalSegment(0, &part, kIOMemoryMapperNone) : 0;
 		LOG("screen memory %d: at %llx, length %llx", aperture, address, range ? static_cast<uint64_t>(range->getLength()) : 0);
-		if (lilu_get_interrupts_enabled()) IOSleep(300);
+		pauseForLog();
 	}
 	return range;
 }
@@ -903,7 +907,7 @@ static IOReturn tracePixels(void *me, int mode, int depth, int aperture, IOPixel
 	if (pixels && said++ < 12) {
 		LOG("screen %u x %u, %u bytes a line, %u bits, result %x", pixels->activeWidth, pixels->activeHeight,
 		    pixels->bytesPerRow, pixels->bitsPerPixel, result);
-		if (lilu_get_interrupts_enabled()) IOSleep(300);
+		pauseForLog();
 	}
 	return result;
 }
@@ -988,7 +992,9 @@ static IOReturn replayPlug(OSObject *, void *, void *, void *, void *) {
 	return kIOReturnSuccess;
 }
 static void replayLater(void *, wait_result_t) {
-	IOSleep(15000);
+	uint32_t seconds {5};   // `radeonwait=15` if the screen stays black
+	PE_parse_boot_argn("radeonwait", &seconds, sizeof(seconds));
+	IOSleep(min(seconds, 60U) * 1000);
 	if (!monitorGiven && interrupts && workLoop) workLoop->runAction(replayPlug, workLoop);
 	IOSleep(20000);
 	readOutput();
@@ -1010,7 +1016,7 @@ static IOReturn traceDetect(void *me, int reason, void *status) {
 		LOG("connector %x: detect (reason %d) result %x, connected %u, signal %x, change %x",
 		    *reinterpret_cast<uint32_t *>(link + 0x18), reason, result, link[0x54],
 		    *reinterpret_cast<uint32_t *>(link + 0x58), *reinterpret_cast<uint32_t *>(link + 0x4c));
-		if (lilu_get_interrupts_enabled()) IOSleep(300);
+		pauseForLog();
 	}
 	return result;
 }
@@ -1073,7 +1079,7 @@ static IOReturn traceChange(void *me) {
 	bool say = said++ < 16;
 	if (say) {
 		LOG("screen %p told of a change: monitors %d, waiting %d", me, monitors(me, 0x81c8), monitors(me, 0x81d0));
-		if (lilu_get_interrupts_enabled()) IOSleep(300);
+		pauseForLog();
 	}
 	auto result = orgChange(me);
 	if (say) LOG("screen %p after it: monitors %d, result %x", me, monitors(me, 0x81c8), result);
@@ -1106,7 +1112,7 @@ static IOReturn traceValidate(void *me, void *description, uint64_t size) {
 static IOReturn (*orgMode)(void *, int, int);
 static IOReturn traceMode(void *me, int mode, int depth) {
 	LOG("screen %p set to mode %x depth %d", me, mode, depth);
-	if (lilu_get_interrupts_enabled()) IOSleep(300);
+	pauseForLog();
 	auto result = orgMode(me, mode, depth);
 	LOG("screen %p set mode result %x", me, result);
 	IOPixelInformation pixels {};
@@ -1208,7 +1214,7 @@ static void traceDisplay(KernelPatcher &patcher, size_t index, mach_vm_address_t
 		patcher.clearError();
 		LOG("screen marker %lu could not be set", i);
 	}
-	for (size_t i = 0; i < Steps; i++) {
+	for (size_t i = 0; i < Steps && checkKernelArgument("-radeondbg"); i++) {
 		if (patcher.routeMultiple(index, &requests[i], 1, start, size)) continue;
 		patcher.clearError();
 		LOG("display marker %s could not be set", stepName[i]);
@@ -1246,7 +1252,8 @@ static void loaded(void *, KernelPatcher &patcher, size_t index, mach_vm_address
 				LOG("the display switch could not be set");
 			}
 		}
-		else if (which == Display && changes.good() && checkKernelArgument("-radeondbg")) traceDisplay(patcher, index, start, size);
+		else if (which == Display && changes.good() && (checkKernelArgument("-radeondbg") || checkKernelArgument("-radeonconnect")))
+			traceDisplay(patcher, index, start, size);
 		if (which == Graphics && changes.good()) trace(patcher, index, start, size);
 		state.kexts[which] = !changes.good() ? changes.fault : changes.any() ? "ready" : "nothing to do";
 		LOG("%s: %s", kexts[which].id, state.kexts[which]);
