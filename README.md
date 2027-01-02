@@ -1,40 +1,50 @@
-# Hackbook Radeon
+# Hackbook Radeon: a fork with a working RX 6400
 
-A free macOS graphics driver for the AMD Radeon RX 6000 cards that Apple left out.
+A macOS graphics driver for the AMD Radeon RX 6000 cards that Apple left out. This fork of [aalmamunsikder/hackbook-radeon](https://github.com/aalmamunsikder/hackbook-radeon) gets a real **Radeon RX 6400** to a picture with Metal acceleration.
 
-> **No real card has run it yet.** It passes its checks against Apple's own code and loads in a virtual Mac. Whether a card gives a picture is what the first testers will find out.
+> **Experimental.** Tried on one PC and one card. It changes Apple's drivers in memory. Use it from a USB stick, and keep a way back.
 
-It adds the missing chips to Apple's own Radeon drivers while macOS starts, so apps use Apple's Metal. Nothing in macOS is changed on the drive, and the protections of macOS stay on.
+## State
 
-## Cards
+| macOS | State |
+|---|---|
+| Sequoia, build 24H350 | Works: picture on HDMI, correct colours, Metal acceleration, clean graphics |
+| Tahoe, build 25G450 (26.7.5) | Works: picture on HDMI, correct colours, Metal acceleration, clean graphics |
 
-| Chip | Cards | State |
-|---|---|---|
-| Navi 24 | RX 6300, 6400, 6500, 6500 XT, Pro W6300, W6400 | written, needs a tester. No video acceleration yet, two screens at most |
-| Navi 22 | RX 6700, 6700 XT, 6750 XT, 6750 GRE 10GB/12GB | written, needs a tester |
-| Navi 23 | RX 6650 XT, 6600 LE | written, needs a tester |
-| Navi 21 | RX 6950 XT, RX 6900 XT with the number 73AF, Pro V620 | written, needs a tester |
+Tested with: RX 6400 (device `743f`, revision `c7`) on HDMI at 1920 x 1080, in an HP desktop with an Intel UHD 630, Lilu 1.7.2.
 
-The versions for laptops are in the list too, but the built-in screen is often connected to the graphics of the processor.
-Cards that macOS runs by itself (RX 6600, 6600 XT, 6800, 6800 XT, most 6900 XT) only get the board check switched off, so `agdpmod=pikera` isn't needed. With the Mac model MacPro7,1 it stays as it is: Apple's check doesn't know that model.
+The other cards that the original project lists are untested here.
 
-macOS: only Sequoia so far, checked with 15.8.5. Its installer (15.4.1) has only Apple's display driver, and our changes fit there too. On any other version the driver does nothing.
+### What does not work, or is untested
 
-**RX 7000: in the making.** In a virtual Mac, our own driver starts a made-up RX 7600 and gives macOS its screens: it takes over the picture of the PC's start, sets other sizes, and runs two monitors, which can be pulled out and plugged in again. No real card has run it yet. Metal is separate for now: behind Apple's own forwarding part, our code draws the login screen, windows, a web page and simple 2D and 3D scenes of macOS on the made-up card. It isn't in the driver yet, so there is nothing to test for now.
+- One screen only on the card.
+- No hardware video encoding or decoding.
+- Sleep and wake are untested.
+- Unplugging a monitor while running can lock up the PC.
+- Tahoe has no built-in analog audio on a PC, with or without this driver.
 
-## Test it
+## What this fork adds
 
-You need a desktop PC that starts macOS Sequoia with OpenCore, and one of these cards. **Put the driver on a USB stick with a copy of your startup files, not on the drive.** Then the way back is to take the stick out.
+- **The screen comes on.** With no Apple firmware to announce the monitor, the driver hands it to macOS itself (`-radeonconnect`).
+- **Correct colours** on Navi 24, whose colour conversion registers sit elsewhere.
+- **No garbled icons or ghost boxes.** Apple's Metal driver keeps only part of each texture's `pipeBankXor` on a chip with four pipes, so the processor and the card disagreed about where pixels are. The driver now has every texture use zero. This part matches exact bytes, so a macOS update can stop it applying; the glitches then return.
 
-1. Get **HackbookRadeon.kext** from [Releases](../../releases), and [Lilu](https://github.com/acidanthera/Lilu/releases) 1.7.2 or newer if you don't have it.
-2. Add both to `EFI/OC/Kexts` and to `Kernel > Add` in `config.plist`, HackbookRadeon after Lilu.
-3. Switch WhateverGreen off, and every other Radeon driver too. If the screen stays black, try once more with WhateverGreen.
-4. Take out a false card number (`device-id`) if your files give the card one, and `-radvesa` from the boot arguments.
-5. Add the boot argument `-radeondbg`, start, and tell us in a [new issue](../../issues/new/choose) what you saw. A black screen teaches us as much as a desktop does.
+## Use it
 
-If the screen stays black, the boot argument `-radeonoff` starts macOS without the driver, with a plain picture.
+1. Build it: fork this repository and run the **Build** action, or take the `driver` file from a finished run under [Actions](../../actions).
+2. Put `HackbookRadeon.kext` in `EFI/OC/Kexts` on a USB copy of your OpenCore files, and add it to `Kernel > Add` after [Lilu](https://github.com/acidanthera/Lilu/releases). `MinKernel` `24.0.0`, `MaxKernel` `25.99.99`.
+3. Remove any `disable-gpu` or false `device-id` for the card.
+4. Add the boot arguments `-radeonconnect gfxrst=4`. On Tahoe, starting without `gfxrst=4` ended in a kernel panic on the test PC. The tested setup also has WhateverGreen, and `-igfxvesa` for the unused Intel graphics.
 
-The next version of [Hackbook](https://github.com/aalmamunsikder/hackbook) is planned to add the driver by itself for the cards that need it.
+| Boot argument | What it does |
+|---|---|
+| `-radeonconnect` | Needed for a picture |
+| `radeonwait=15` | Waits longer before announcing the monitor (default 5 seconds). Try it if the screen stays black |
+| `-radeondbg` | Slower start, writes `/var/log/HackbookRadeon.txt` |
+| `-radeonnoxor` | Turns off the fix for garbled graphics |
+| `-radeonoff` | Starts without the driver |
+
+If you report a problem, attach that log. Never upload your `config.plist` without removing the serial numbers.
 
 ## How it works
 
@@ -47,7 +57,7 @@ The next version of [Hackbook](https://github.com/aalmamunsikder/hackbook) is pl
 
 Each place is compared with what is expected first. If one is different, nothing at all is written in that driver.
 
-Boot arguments: `-radeonoff`, `-radeondbg`, `-radeonbeta`. `radeontrial=0x743f` makes the changes for that card number without a card. What the driver did: `ioreg -r -c HackbookRadeon`. With `-radeondbg` it also keeps a text file, `/var/log/HackbookRadeon.txt`, because macOS can't show the saved messages of a driver that OpenCore adds.
+Boot arguments: `-radeonoff`, `-radeondbg`, `-radeonbeta`, `-radeonconnect`, `radeonwait=N`, `-radeonnoxor`. `radeontrial=0x743f` makes the changes for that card number without a card. What the driver did: `ioreg -r -c HackbookRadeon`. With `-radeondbg` it also keeps a text file, `/var/log/HackbookRadeon.txt`, because macOS can't show the saved messages of a driver that OpenCore adds.
 
 For the RX 7000, macOS lacks the display, power and Metal parts, so that is a driver of its own: `core/` is the part without anything of macOS in it ([how it starts the card and makes a picture](core/README.md)), `mac/` the driver around it, and `bench/` a made-up RX 7600 that QEMU gives to a virtual PC (`vfio-user-pci`). AMD's own Linux driver starts that made-up card as well, and ours is compared with it. Without a boot argument the driver only reads what chip it is. `hbr7000=1` starts the card, `=2` also takes over the picture, `=3` also sets sizes and lights more screens. It needs Lilu, because Apple's screen part is loaded after it ([mac/later.cpp](mac/later.cpp)). `bench forward` is a second made-up card: it stands behind Apple's own forwarding Metal part and writes down what macOS would have a card do.
 
@@ -77,6 +87,6 @@ RADEON_KC=<SystemKernelExtensions.kc> cargo test --release
 
 ## Where it comes from
 
-Written from AMD's Linux driver (MIT), AMD's published firmware (unchanged, with its licence), and what Apple's own drivers do. No code of other Radeon drivers for macOS is in it. Please don't send any here: some of them have licences that don't allow it.
+Written from AMD's Linux driver (MIT), AMD's published firmware (unchanged, with its licence), and what Apple's own drivers do. No code of other Radeon drivers for macOS is in it. The work of this fork was done with the help of Claude, an AI model by Anthropic. Please don't send any here: some of them have licences that don't allow it.
 
 Licence: BSD 3-Clause. Part of [Hackbook](https://github.com/aalmamunsikder/hackbook). Not made by or connected to Apple or AMD.
