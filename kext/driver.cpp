@@ -585,6 +585,7 @@ static void library(Changes &changes) {
 // The 3D driver goes on calling every one of these chips Navi 23. This number only reaches its memory layout, which is the
 // same for the whole series, and Apple's Metal, which has settings for Navi 21 and 23 and stops at any other number.
 // The small chip lacks a second copy engine and the video part.
+static constexpr auto MacOS26 = static_cast<KernelVersion>(25);   // macOS 26
 static void graphics(Changes &changes) {
 	// Do not make them: after the first copy engine, the function is done. (test r14, r14; je; mov edi, 0x248 becomes
 	// mov al, 1; jmp to the end.)
@@ -604,7 +605,16 @@ static void graphics(Changes &changes) {
 	// Diagnostic: after a failed start Apple's driver logs into an event log that `stop` has already removed, and panics.
 	// Leave out that log entry and return the result. (mov r15, [rbx+0x1ea0] becomes mov eax, r13d; jmp to the end)
 	static const uint8_t logEnd[] {0x4c, 0x8b, 0xbb, 0xa0, 0x1e, 0x00, 0x00}, skip[] {0x44, 0x89, 0xe8, 0xeb, 0x78, 0x90, 0x90};
-	changes.code("__ZN37AMDRadeonX6000_AMDGraphicsAccelerator5startEP9IOService", 0x700, logEnd, skip);
+	// Tahoe's build of the same function keeps the result in r15b and reaches this place two bytes further in the way it
+	// goes. (mov r12, [rbx+0x1ea0]; call … becomes mov eax, r15d; jmp to the end)
+	// The pattern starts one instruction early, which stays: the same load occurs once more in the function.
+	static const uint8_t logEnd26[] {0x45, 0x31, 0xff, 0x4c, 0x8b, 0xa3, 0xa0, 0x1e, 0x00, 0x00, 0xe8},
+		skip26[] {0x45, 0x31, 0xff, 0x44, 0x89, 0xf8, 0xe9, 0x83, 0x00, 0x00, 0x00};
+	auto accelerator = "__ZN37AMDRadeonX6000_AMDGraphicsAccelerator5startEP9IOService";
+	if (getKernelVersion() >= MacOS26)
+		changes.code(accelerator, 0x700, logEnd26, skip26);
+	else
+		changes.code(accelerator, 0x700, logEnd, skip);
 }
 
 static void display(Changes &changes, uint8_t *start, size_t size) {
@@ -1285,7 +1295,8 @@ static void choose(const Card &card, uint32_t board) {
 // and the card disagree about where the tiles are: garbled icons and blurs. Here the function that chooses the offset
 // answers zero, which both sides read the same way. It is changed in memory, each time macOS reads its page in.
 static mach_vm_address_t orgValidatePage;
-static constexpr size_t OffsetAt = 0x930;   // where the function starts within its page (macOS 24H350)
+// Where the function starts within its page: macOS 15 (24H350) and macOS 26 (25G450). Its bytes are the same in both.
+static constexpr size_t OffsetAt[] {0x930, 0x64c};
 static const uint8_t offsetFind[] {0x48, 0x8b, 0x4e, 0x40, 0x31, 0xc0, 0xf7, 0xc1, 0x00, 0x18, 0x00, 0x00,
 	0x0f, 0x84, 0x46, 0x01, 0x00, 0x00, 0x55, 0x48, 0x89, 0xe5, 0x41, 0x57};
 static const uint8_t offsetZero[] {0x31, 0xc0, 0xc3, 0x40, 0x31, 0xc0, 0xf7, 0xc1, 0x00, 0x18, 0x00, 0x00,   // xor eax, eax; ret
@@ -1293,8 +1304,12 @@ static const uint8_t offsetZero[] {0x31, 0xc0, 0xc3, 0x40, 0x31, 0xc0, 0xf7, 0xc
 
 static void validatePage(vnode_t vp, memory_object_t pager, memory_object_offset_t offset, const void *data, int *validated, int *tainted, int *nx) {
 	FunctionCast(validatePage, orgValidatePage)(vp, pager, offset, data, validated, tainted, nx);
-	auto at = static_cast<const uint8_t *>(data) + OffsetAt;
-	if (memcmp(at, offsetFind, sizeof(offsetFind))) return;   // nearly every page ends here
+	const uint8_t *at {nullptr};
+	for (auto place : OffsetAt) {
+		auto here = static_cast<const uint8_t *>(data) + place;
+		if (!memcmp(here, offsetFind, sizeof(offsetFind))) at = here;
+	}
+	if (!at) return;   // nearly every page ends here
 	char path[MAXPATHLEN];
 	int length = MAXPATHLEN;
 	static constexpr char Cache[] = "/System/Volumes/Preboot/Cryptexes/OS/System/Library/dyld/dyld_shared_cache_x86_64";
@@ -1388,7 +1403,7 @@ PluginConfiguration ADDPR(config) {
 	debug, arrsize(debug),
 	beta, arrsize(beta),
 	KernelVersion::Sequoia,
-	KernelVersion::Sequoia,
+	MacOS26,
 	[]() {
 		keepSaid();
 		lilu.onPatcherLoadForce(look);
