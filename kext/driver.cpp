@@ -29,7 +29,7 @@
 
 // What the driver says goes to the screen. macOS can't show the saved messages of a driver that OpenCore adds, so with
 // -radeondbg it also goes into a file of its own: after a black screen that file is all there is.
-static char said[16384];
+static char said[65536];
 static size_t saidEnd;
 __attribute__((format(printf, 1, 2))) static void LOG(const char *format, ...) {
 	char text[256];
@@ -986,7 +986,7 @@ static IOReturn traceValidate(void *me, void *description, uint64_t size) {
 	}
 	auto result = orgValidate(me, description, size);
 	static int said {0};
-	if (said++ < 80) LOG("screen %p timing %u x %u at %u kHz (%llu bytes): result %x", me, width, height, clock, size, result);
+	if (said++ < 8) LOG("screen %p timing %u x %u at %u kHz (%llu bytes): result %x", me, width, height, clock, size, result);
 	return result;
 }
 static IOReturn (*orgMode)(void *, int, int);
@@ -1014,6 +1014,23 @@ static IOReturn traceAsk(void *me, int connect, uint32_t attribute, uintptr_t *v
 	static int said {0};
 	if (attribute == 'cchk' && said++ < 16) LOG("screen %p asked if connected: %lu, result %x", me, value ? *value : 0, result);
 	return result;
+}
+
+// The colour matrix that macOS hands to a screen: three rows for red, green and blue, each with three factors and an
+// amount to add, as floating point numbers. They are logged as raw bits. With `-radeonconnect` the card gets a neutral
+// one instead, to see whether the wrong colours come from here.
+static IOReturn (*orgColours)(void *, const uint32_t *);
+static IOReturn traceColours(void *me, const uint32_t *matrix) {
+	if (!matrix) return orgColours(me, matrix);
+	static int said {0};
+	if (said++ < 8)
+		for (int row = 0; row < 3; row++)
+			LOG("colour matrix row %d: %08x %08x %08x add %08x", row, matrix[row * 4], matrix[row * 4 + 1],
+			    matrix[row * 4 + 2], matrix[row * 4 + 3]);
+	if (!checkKernelArgument("-radeonconnect")) return orgColours(me, matrix);
+	static constexpr uint32_t one = 0x3f800000;
+	uint32_t neutral[12] {one, 0, 0, 0, 0, one, 0, 0, 0, 0, one, 0};
+	return orgColours(me, neutral);
 }
 
 static void traceDisplay(KernelPatcher &patcher, size_t index, mach_vm_address_t start, size_t size) {
@@ -1055,6 +1072,7 @@ static void traceDisplay(KernelPatcher &patcher, size_t index, mach_vm_address_t
 		LOG("the plug routine was not found");
 	}
 	KernelPatcher::RouteRequest screen[] {
+		{"__ZN29AMDRadeonX6000_AmdFbPresenter18saveCscTransactionEP22_AMD_PIPE_COLOR_MATRIX", traceColours, orgColours},
 		{"__ZN34AMDRadeonX6000_AmdInterruptManager15startInterruptsEP10IOWorkLoop", traceInterrupts, orgInterrupts},
 		{"__ZN35AMDRadeonX6000_AmdRadeonFramebuffer16getApertureRangeEi", traceAperture, orgAperture},
 		{"__ZN35AMDRadeonX6000_AmdRadeonFramebuffer12getVRAMRangeEv", traceVram, orgVram},
