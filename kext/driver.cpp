@@ -781,6 +781,24 @@ AFTER(powerUpEngines)
 AFTER(pm4PowerUp)
 #undef AFTER
 
+// How the parts of the card think its memory is laid out: the 3D part, and the copy engine. They should agree.
+// Read with Apple's own routine, at a moment when Apple itself reads the first of these.
+static uint64_t (*orgLayout)(void *);
+static uint64_t traceLayout(void *me) {
+	auto result = orgLayout(me);
+	static int times;
+	if (checkKernelArgument("-radeondbg") && times++ < 2) {
+		auto hardware = static_cast<uint8_t *>(me);
+		auto base = *reinterpret_cast<uint32_t *>(hardware + 0x206c4);
+		auto registers = *reinterpret_cast<void **>(hardware + 0x368);
+		auto read = reinterpret_cast<uint32_t (*)(void *, uint32_t)>((*reinterpret_cast<void ***>(registers))[0x118 / 8]);
+		LOG("layout: Apple's driver uses %08x", *reinterpret_cast<uint32_t *>(hardware + 0x170));
+		LOG("layout: 3D %08x, read %08x", read(registers, base + 0x13de), read(registers, base + 0x13e2));
+		LOG("layout: copy %08x, read %08x", read(registers, base + 0x1e), read(registers, base + 0x1f));
+	}
+	return result;
+}
+
 static void trace(KernelPatcher &patcher, size_t index, mach_vm_address_t start, size_t size) {
 	appleStart = patcher.solveSymbol(index, "__ZN37AMDRadeonX6000_AMDGraphicsAccelerator5startEP9IOService", start, size);
 	patcher.clearError();
@@ -800,6 +818,12 @@ static void trace(KernelPatcher &patcher, size_t index, mach_vm_address_t start,
 		LOG("the step markers could not be set");
 	} else {
 		LOG("step markers set");
+	}
+
+	KernelPatcher::RouteRequest layout {"__ZN31AMDRadeonX6000_AMDGFX10Hardware10initHWInfoEv", traceLayout, orgLayout};
+	if (!patcher.routeMultiple(index, &layout, 1, start, size)) {
+		patcher.clearError();
+		LOG("the memory layout can't be shown");
 	}
 
 	// One at a time: if one can't be set, the others stay.
@@ -913,10 +937,6 @@ static void readOutput() {
 	auto registers = reinterpret_cast<volatile uint32_t *>(map->getVirtualAddress());
 	char line[200];
 	int used = 0;
-	// How the parts of the card think its memory is laid out: the 3D part, and the copy engine. They should agree.
-	static const struct { const char *name; uint32_t at; } layout[] {{"3D", 0x263e}, {"3D read", 0x2642}, {"copy", 0x127e}, {"copy read", 0x127f}};
-	for (auto &one : layout)
-		if ((one.at + 1) * sizeof(uint32_t) <= map->getLength()) LOG("layout %s = %08x", one.name, registers[one.at]);
 	LOG("output registers begin");
 	for (auto &run : outputRegisters) {
 		for (uint32_t at = run.at; at < static_cast<uint32_t>(run.at) + run.count; at++) {
