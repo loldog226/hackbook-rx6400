@@ -432,6 +432,19 @@ static void rows(Changes &changes, const Chip &chip) {
 			changes.put(freeCapability[step], row);
 		}
 	}
+	// Diagnostic: Apple has two lists of start values for Navi 23. Only the second is replaced below; show both.
+	if (chip.startValues && checkKernelArgument("-radeondbg")) {
+		for (int i = 0; i < 2; i++) {
+			auto list = reinterpret_cast<const StartValues *>(twoLists[i]);
+			if (reinterpret_cast<uintptr_t>(list) < 0xffffff8000000000ULL || reinterpret_cast<uintptr_t>(list->values) < 0xffffff8000000000ULL) {
+				LOG("start list %d: none", i);
+				continue;
+			}
+			LOG("start list %d: block %llx", i, list->block);
+			for (size_t n = 0; n < 80 && list->values[n].place != 0xffffffff; n++)
+				LOG("start %d: %x/%x mask %08x value %08x", i, list->values[n].place, list->values[n].segment, list->values[n].mask, list->values[n].value);
+		}
+	}
 	if (chip.startValues) {
 		graphicsStartValues.values = chip.startValues;
 		changes.put(twoLists + 1, static_cast<const void *>(&graphicsStartValues));
@@ -900,6 +913,10 @@ static void readOutput() {
 	auto registers = reinterpret_cast<volatile uint32_t *>(map->getVirtualAddress());
 	char line[200];
 	int used = 0;
+	// How the parts of the card think its memory is laid out: the 3D part, and the copy engine. They should agree.
+	static const struct { const char *name; uint32_t at; } layout[] {{"3D", 0x263e}, {"3D read", 0x2642}, {"copy", 0x127e}, {"copy read", 0x127f}};
+	for (auto &one : layout)
+		if ((one.at + 1) * sizeof(uint32_t) <= map->getLength()) LOG("layout %s = %08x", one.name, registers[one.at]);
 	LOG("output registers begin");
 	for (auto &run : outputRegisters) {
 		for (uint32_t at = run.at; at < static_cast<uint32_t>(run.at) + run.count; at++) {
