@@ -22,7 +22,9 @@
 #include <IOKit/pci/IOPCIDevice.h>
 #include "firmware.hpp"
 #include "start_values.hpp"
+#include <sys/vnode.h>
 
+static uint32_t offsetsOff;   // how often the Metal driver's page has been changed
 #ifndef LOG
 #include <Headers/kern_file.hpp>
 #include <sys/mount.h>
@@ -67,6 +69,13 @@ static bool writeSaid(size_t size) {
 	return !error;
 }
 
+static void tellOffsets() {
+	static bool told;
+	if (told || !__atomic_load_n(&offsetsOff, __ATOMIC_RELAXED)) return;
+	told = true;
+	LOG("picture offsets: switched off in the Metal driver");
+}
+
 // Tells which graphics parts macOS has started.
 static void tellParts() {
 	static const char *kinds[] {"IOAccelerator", "IOFramebuffer"};
@@ -95,6 +104,7 @@ static void keep(void *, wait_result_t) {
 	for (int round = 0; round < 6000; round++) {   // ten minutes
 		IOSleep(100);
 		if (round % 20 == 0) tellParts();
+		if (round % 20 == 0) tellOffsets();
 		if (round % 10 == 0 && round < 1200) LOG("alive");   // the last one tells when the PC froze
 		auto size = min(__atomic_load_n(&saidEnd, __ATOMIC_RELAXED), sizeof(said));
 		if (size != written && writeSaid(size)) written = size;   // fails until macOS has opened the disk
@@ -1262,8 +1272,43 @@ static void choose(const Card &card, uint32_t board) {
 	state.card = state.chip->name;
 }
 
+// Apple's Metal driver gives every picture an offset (pipeBankXor) that says which memory channel its first tile goes
+// to. The card uses the whole number, but the part of the same driver that arranges pictures with the processor keeps
+// only as many bits as Navi 23 needs. With the four pipes of Navi 24 the number is cut to nothing, so the processor
+// and the card disagree about where the tiles are: garbled icons and blurs. Here the function that chooses the offset
+// answers zero, which both sides read the same way. It is changed in memory, each time macOS reads its page in.
+static mach_vm_address_t orgValidatePage;
+static constexpr size_t OffsetAt = 0x930;   // where the function starts within its page (macOS 24H350)
+static const uint8_t offsetFind[] {0x48, 0x8b, 0x4e, 0x40, 0x31, 0xc0, 0xf7, 0xc1, 0x00, 0x18, 0x00, 0x00,
+	0x0f, 0x84, 0x46, 0x01, 0x00, 0x00, 0x55, 0x48, 0x89, 0xe5, 0x41, 0x57};
+static const uint8_t offsetZero[] {0x31, 0xc0, 0xc3, 0x40, 0x31, 0xc0, 0xf7, 0xc1, 0x00, 0x18, 0x00, 0x00,   // xor eax, eax; ret
+	0x0f, 0x84, 0x46, 0x01, 0x00, 0x00, 0x55, 0x48, 0x89, 0xe5, 0x41, 0x57};
+
+static void validatePage(vnode_t vp, memory_object_t pager, memory_object_offset_t offset, const void *data, int *validated, int *tainted, int *nx) {
+	FunctionCast(validatePage, orgValidatePage)(vp, pager, offset, data, validated, tainted, nx);
+	auto at = static_cast<const uint8_t *>(data) + OffsetAt;
+	if (memcmp(at, offsetFind, sizeof(offsetFind))) return;   // nearly every page ends here
+	char path[MAXPATHLEN];
+	int length = MAXPATHLEN;
+	static constexpr char Cache[] = "/System/Volumes/Preboot/Cryptexes/OS/System/Library/dyld/dyld_shared_cache_x86_64";
+	if (vn_getpath(vp, path, &length) || strncmp(path, Cache, sizeof(Cache) - 1)) return;
+	if (KernelPatcher::findAndReplace(const_cast<uint8_t *>(at), sizeof(offsetFind), offsetFind, offsetZero))
+		__atomic_fetch_add(&offsetsOff, 1, __ATOMIC_RELAXED);
+}
+
+static void stopOffsets(KernelPatcher &patcher) {
+	if (checkKernelArgument("-radeonnoxor")) return;
+	KernelPatcher::RouteRequest request {"_cs_validate_page", validatePage, orgValidatePage};
+	if (!patcher.routeMultipleLong(KernelPatcher::KernelID, &request, 1)) {
+		LOG("picture offsets: could not watch for the Metal driver, error %d", static_cast<int>(patcher.getError()));
+		patcher.clearError();
+	} else {
+		LOG("picture offsets: watching for the Metal driver");
+	}
+}
+
 // Looks for the card. Without one, Apple's drivers are left alone and nothing is offered to macOS.
-static void look(void *, KernelPatcher &) {
+static void look(void *, KernelPatcher &patcher) {
 	const Card *mine {nullptr};
 	IORegistryEntry *entry {nullptr};
 	bool navi {false}, mixed {false};
@@ -1320,6 +1365,7 @@ static void look(void *, KernelPatcher &) {
 		state.kexts[which] = "not needed";
 	}
 	LOG("card: %s %x", state.card, state.device);
+	if (mine && state.chip->number == 24) stopOffsets(patcher);
 	tell();
 }
 
