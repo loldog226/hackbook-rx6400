@@ -19,6 +19,7 @@
 #include <IOKit/IODeviceMemory.h>
 #include <IOKit/graphics/IOGraphicsTypes.h>
 #include <IOKit/IOWorkLoop.h>
+#include <IOKit/pci/IOPCIDevice.h>
 #include "firmware.hpp"
 #include "start_values.hpp"
 
@@ -853,6 +854,54 @@ static uint32_t traceHpd(void *me) {
 	if (said++ < 12) LOG("connector %x: plug pin %u", *reinterpret_cast<uint32_t *>(static_cast<uint8_t *>(me) + 0x18), result & 0xff);
 	return result;
 }
+// The card's own settings for its output path, read once when the picture has been up for a while. The numbers are
+// positions in the card's register space (DCN 3.0.3, from the Linux driver's headers). Only what is not zero is logged.
+static IOService *cardDevice;
+static const struct { uint16_t at, count; } outputRegisters[] {
+	{0x3aa5, 3}, {0x3aa9, 13}, {0x3abb, 2}, {0x3b2c, 10}, {0x3b81, 3}, {0x3b85, 13},
+	{0x3b97, 2}, {0x3c08, 10}, {0x4185, 2}, {0x418a, 1}, {0x418f, 13}, {0x419d, 18},
+	{0x41e0, 30}, {0x4200, 1}, {0x4247, 1}, {0x424a, 1}, {0x4291, 3}, {0x4295, 8},
+	{0x429f, 1}, {0x42ce, 3}, {0x42d4, 5}, {0x42f0, 2}, {0x42f5, 1}, {0x42fa, 13},
+	{0x4308, 18}, {0x434b, 30}, {0x436b, 1}, {0x43b2, 1}, {0x43b5, 1}, {0x43fc, 3},
+	{0x4400, 8}, {0x440a, 1}, {0x4439, 3}, {0x443f, 5}, {0x4cfc, 12}, {0x4d09, 1},
+	{0x4d44, 3}, {0x4d49, 1}, {0x4d4c, 1}, {0x4d56, 12}, {0x4d63, 1}, {0x4d9e, 3},
+	{0x4da3, 1}, {0x4da6, 1}, {0x4f8a, 8}, {0x4f9a, 8}, {0x4fea, 1}, {0x4fef, 6},
+	{0x5001, 1}, {0x5004, 2}, {0x501c, 1}, {0x501e, 2}, {0x506a, 1}, {0x506f, 6},
+	{0x5081, 1}, {0x5084, 2}, {0x509c, 1}, {0x509e, 2}, {0x554b, 1}, {0x554e, 1},
+	{0x5550, 34}, {0x5597, 6}, {0x559e, 5}, {0x55a4, 2}, {0x564b, 1}, {0x564e, 1},
+	{0x5650, 34}, {0x5697, 6}, {0x569e, 5}, {0x56a4, 2}, {0x9000, 14}, {0x9020, 14},
+	{0x9100, 1}, {0x9103, 1}, {0x914a, 2}, {0x9180, 1}, {0x9183, 1}, {0x91ca, 2},
+	{0x9580, 8}, {0x9599, 26},
+};
+static void readOutput() {
+	auto device = OSDynamicCast(IOPCIDevice, cardDevice);
+	if (!device || !checkKernelArgument("-radeondbg")) return;
+	auto map = device->mapDeviceMemoryWithRegister(kIOPCIConfigBaseAddress5);
+	if (!map) {
+		LOG("the card's registers could not be reached");
+		return;
+	}
+	auto registers = reinterpret_cast<volatile uint32_t *>(map->getVirtualAddress());
+	char line[200];
+	int used = 0;
+	LOG("output registers begin");
+	for (auto &run : outputRegisters) {
+		for (uint32_t at = run.at; at < static_cast<uint32_t>(run.at) + run.count; at++) {
+			if ((at + 1) * sizeof(uint32_t) > map->getLength()) continue;
+			auto value = registers[at];
+			if (!value) continue;
+			used += snprintf(line + used, sizeof(line) - used, " %x=%x", at, value);
+			if (used > 160) {
+				LOG("reg%s", line);
+				used = 0;
+			}
+		}
+	}
+	if (used) LOG("reg%s", line);
+	LOG("output registers end");
+	map->release();
+}
+
 // Apple's driver looks at its connectors while it starts, but only a plug or unplug afterwards makes it say that a monitor
 // is there. With `-radeonconnect` the driver's own routine for a new plug is run once for the monitor that was there from
 // the start, some time after macOS is up.
@@ -878,6 +927,8 @@ static IOReturn replayPlug(OSObject *, void *, void *, void *, void *) {
 static void replayLater(void *, wait_result_t) {
 	IOSleep(15000);
 	if (!monitorGiven && interrupts && workLoop) workLoop->runAction(replayPlug, workLoop);
+	IOSleep(20000);
+	readOutput();
 	thread_terminate(current_thread());
 }
 static void noteMonitor(void *link) {
@@ -1178,6 +1229,7 @@ static void look(void *, KernelPatcher &) {
 			if (!mine) {
 				mine = card;
 				entry = video.video;
+				cardDevice = OSDynamicCast(IOService, video.video);
 				choose(*card, device == 0x73ff ? board : WIOKit::readPCIConfigValue(video.video, WIOKit::kIOPCIConfigRevisionID));
 			} else if (card != mine) {
 				mixed = true;
